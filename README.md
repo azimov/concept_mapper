@@ -275,6 +275,15 @@ selects the interpreter that has the dependencies installed. `rsconnect` picks
 `$VIRTUAL_ENV`, then conda, then `./.venv`, then the running interpreter --
 a stale or empty `./.venv` silently wins over the one you meant.
 
+**Git-based requirements.** `ohdsi-atlas-client` is only published as a git
+repository, and a Connect server normally cannot `pip install` from git (no
+outbound access, private repo, SSH-only URL), so the content build fails on it.
+The generated `requirements.txt` therefore omits it by default: the explorer and
+the API run without it and simply report ATLAS export as not configured. Pass
+`CONNECT_ALLOW_GIT_DEPS=1` if your Connect server can reach the repository.
+To enable ATLAS export on a locked-down server, build the client into a wheel
+and serve it from an internal index, or add it to the bundle.
+
 The script assembles self-contained bundles under `build/` (the package is
 vendored in, so no package index is contacted at deploy time), runs the tests
 first, and passes secrets by *name* from Connect's Vars panel

@@ -33,6 +33,8 @@
 #   PYTHON_BIN                         interpreter for build + deploy (default: python3)
 #   SKIP_TESTS=1                       do not run pytest before deploying
 #   SKIP_BUNDLE=1                      deploy the existing build/ tree unchanged
+#   CONNECT_ALLOW_GIT_DEPS=1           include git-sourced requirements (default: omit them;
+#                                      see --no-vcs in scripts/connect_requirements.py)
 #   DRY_RUN=1                          print the deploy command instead of running it
 set -euo pipefail
 
@@ -94,10 +96,19 @@ fi
 # Requirements are generated from pyproject.toml (see connect_requirements.py)
 # rather than hand-maintained, so a dependency added to the project cannot
 # silently go missing from a bundle. The vendored concept_mapper is excluded.
+# A Connect server usually cannot install a requirement that lives only in a git
+# repository (no outbound git access, private repo, SSH-only URL), and the
+# build then fails on that package. The explorer and API run without the ATLAS
+# client, so it is omitted unless CONNECT_ALLOW_GIT_DEPS=1.
+req_flags() {
+  if [[ "${CONNECT_ALLOW_GIT_DEPS:-0}" == "1" ]]; then :; else printf '%s' "--no-vcs"; fi
+}
+
 write_common() {
   local dest="$1"
+  # shellcheck disable=SC2046
   "$PYTHON_BIN" "$ROOT/scripts/connect_requirements.py" "$ROOT/pyproject.toml" \
-    "$dest/requirements.txt" >/dev/null
+    "$dest/requirements.txt" $(req_flags) >/dev/null
   vendor_package "$dest"
 }
 
@@ -270,10 +281,13 @@ write_manifests() {
 # Main
 # ---------------------------------------------------------------------------
 # A root deploy reads requirements.txt from the repository root.
-if [[ "$TARGET" == "root" && ! -f "$ROOT/requirements.txt" ]]; then
-  log "Generating requirements.txt at the repository root"
-  "$PYTHON_BIN" "$ROOT/scripts/connect_requirements.py" "$ROOT/pyproject.toml" \
-    "$ROOT/requirements.txt" >/dev/null
+if [[ "$TARGET" == "root" ]]; then
+  if [[ ! -f "$ROOT/requirements.txt" || "${CONNECT_ALLOW_GIT_DEPS:-0}" != "1" ]]; then
+    log "Generating requirements.txt at the repository root"
+    # shellcheck disable=SC2046
+    "$PYTHON_BIN" "$ROOT/scripts/connect_requirements.py" "$ROOT/pyproject.toml" \
+      "$ROOT/requirements.txt" $(req_flags) >/dev/null
+  fi
 fi
 
 if [[ "${SKIP_BUNDLE:-0}" != "1" ]]; then
