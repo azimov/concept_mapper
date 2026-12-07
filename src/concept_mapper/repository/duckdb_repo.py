@@ -14,6 +14,7 @@ class DuckDBRepository(VocabularyRepository):
         self._conn = duckdb.connect(db_path or ":memory:")
         self._owns_connection = True
         self.supports_ancestors = False
+        self._has_synonyms = False
         if csv_dir:
             self._load_csvs(Path(csv_dir))
 
@@ -48,9 +49,22 @@ class DuckDBRepository(VocabularyRepository):
             path = csv_dir / f"{cdm_table.upper()}.csv"
             if path.exists():
                 self.load_table(cdm_table, str(path))
+        synonym = csv_dir / "CONCEPT_SYNONYM.csv"
+        if synonym.exists():
+            self._conn.execute(
+                "CREATE TABLE concept_synonym AS SELECT * FROM read_csv_auto(?, header=true)",
+                [str(synonym)],
+            )
+            self._has_synonyms = True
 
     def _table(self, name: str, catalog: str | None = None, schema: str | None = None) -> str:
         return name
+
+    @property
+    def _keyword_synonyms(self) -> str | None:  # type: ignore[override]
+        if getattr(self, "_has_synonyms", False):
+            return "SELECT concept_id, concept_synonym_name AS name FROM concept_synonym"
+        return None
 
     def load_table(self, name: str, csv_path: str) -> None:
         self._conn.execute(

@@ -68,12 +68,78 @@ class VocabularyRepository(ABC):
     def find_concepts_by_regex(
         self, pattern: str, vocabularies: list[str]
     ) -> list[ConceptRow]:
+        """Concepts whose ``concept_code`` matches ``pattern`` (case-insensitive).
+
+        Used to expand wildcard/regex code entries (``C01.*``, ``re:^E1[12]``)
+        into the concrete codes a vocabulary actually contains.
+        """
         if not pattern or not vocabularies:
             return []
         sql = (
             f"SELECT {', '.join(_CONCEPT_COLUMNS)} FROM {self._table('concept')} "
             f"WHERE vocabulary_id IN {in_literals(vocabularies)} "
             f"AND {self._regex_predicate('concept_code', pattern)}"
+        )
+        return [ConceptRow.from_row(row) for row in self._fetch(sql)]
+
+    #: Columns on ``concept`` searched by :meth:`find_concepts_by_keyword`.
+    _keyword_columns = ("concept_name", "concept_code")
+
+    #: Optional synonym subquery exposing ``(concept_id, name)``. When set, the
+    #: keyword search also matches synonym names (``.lower('...')`` in Athena).
+    _keyword_synonyms: str | None = None
+
+    def _keyword_predicate(self, column: str, pattern: str) -> str:
+        """Case-insensitive anchored match for keyword search.
+
+        ``pattern`` is an anchored regex built from escaped words by the caller,
+        so the only strings that reach the SQL are ``[A-Za-z0-9 .]``.
+        """
+        return self._regex_predicate(column, pattern)
+
+    def find_concepts_by_name(
+        self,
+        pattern: str,
+        vocabularies: list[str],
+        limit: int = 50,
+    ) -> list[ConceptRow]:
+        """Match concepts whose name or code matches an anchored regex."""
+        return self._keyword_search(pattern, vocabularies, limit, synonyms=False)
+
+    def find_concepts_by_keyword(
+        self,
+        pattern: str,
+        vocabularies: list[str],
+        limit: int = 50,
+    ) -> list[ConceptRow]:
+        """Match concepts whose name, code or synonym matches an anchored regex."""
+        return self._keyword_search(pattern, vocabularies, limit, synonyms=True)
+
+    def _keyword_search(
+        self,
+        pattern: str,
+        vocabularies: list[str],
+        limit: int,
+        *,
+        synonyms: bool,
+    ) -> list[ConceptRow]:
+        if not pattern or not vocabularies:
+            return []
+        clauses = [
+            f"{self._keyword_predicate('c.' + column, pattern)}"
+            for column in self._keyword_columns
+        ]
+        join = ""
+        if synonyms and self._keyword_synonyms:
+            join = f"LEFT JOIN ({self._keyword_synonyms}) syn ON syn.concept_id = c.concept_id"
+            clauses.append(self._keyword_predicate("syn.name", pattern))
+        sql = (
+            f"SELECT {', '.join('c.' + col for col in _CONCEPT_COLUMNS)} "
+            f"FROM {self._table('concept')} c {join} "
+            f"WHERE c.vocabulary_id IN {in_literals(vocabularies)} "
+            f"AND ({' OR '.join(clauses)}) "
+            f"GROUP BY {', '.join('c.' + col for col in _CONCEPT_COLUMNS)} "
+            f"ORDER BY length(c.concept_name), c.concept_id LIMIT {int(limit)}"
         )
         return [ConceptRow.from_row(row) for row in self._fetch(sql)]
 
@@ -110,11 +176,30 @@ class VocabularyRepository(ABC):
         ]
 
     def reverse_maps_to(
-        self, standard_ids: list[int], vocabularies: list[str]
+        self,
+        standard_ids: list[int],
+        vocabularies: list[str],
+        target_vocabulary: str | None = None,
     ) -> list[ReverseMapRow]:
+        """Source concepts (in ``vocabularies``) that ``Maps to`` these standards.
+
+        ``target_vocabulary`` is an optimisation, not a filter: when source
+        concepts are known to map only into one standard vocabulary (each source
+        vocabulary emits ``Maps to`` into its own target, e.g. ICD-10-CM ->
+        SNOMED), the scan can be restricted to those relationships instead of
+        scanning every ``Maps to`` row in ``concept_relationship`` and
+        discarding most of them afterwards.
+        """
         if not standard_ids or not vocabularies:
             return []
         ids = sorted({int(i) for i in standard_ids})
+        extra = ""
+        if target_vocabulary:
+            extra = (
+                f"AND EXISTS (SELECT 1 FROM {self._table('concept')} t "
+                f"WHERE t.concept_id = cr.concept_id_2 "
+                f"AND t.vocabulary_id = {quote(target_vocabulary)}) "
+            )
         sql = (
             f"SELECT cr.concept_id_2 AS standard_concept_id, "
             f"c.concept_id AS source_concept_id, c.concept_code AS source_concept_code, "
@@ -124,7 +209,8 @@ class VocabularyRepository(ABC):
             f"WHERE cr.concept_id_2 IN {in_ints(ids)} "
             f"AND cr.relationship_id = 'Maps to' "
             f"AND (cr.invalid_reason IS NULL OR cr.invalid_reason = '') "
-            f"AND c.vocabulary_id IN {in_literals(vocabularies)}"
+            f"AND c.vocabulary_id IN {in_literals(vocabularies)} "
+            f"{extra}"
         )
         return [
             ReverseMapRow(

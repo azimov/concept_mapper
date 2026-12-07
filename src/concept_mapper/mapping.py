@@ -243,4 +243,6 @@ def map_codes(
         source_matches=matches + unmatched_matches,
         standard_concepts=standard_concepts,
         maps_to_value_concepts=value_concepts,
+        source_vocabularies=vocabularies,
+        target_vocabulary=target_vocabulary,
     )

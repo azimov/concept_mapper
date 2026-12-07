@@ -28,6 +28,8 @@ class Settings:
     cdm_schema: str | None = None
     csv_dir: str | None = None
     db_path: str | None = None
+    dsn: str | None = None
+    vocab_schema: str | None = None
 
 
 def settings_from_env(settings: Settings) -> Settings:
@@ -39,6 +41,8 @@ def settings_from_env(settings: Settings) -> Settings:
     settings.catalog = settings.catalog or os.environ.get("DATABRICKS_CATALOG")
     settings.schema = settings.schema or os.environ.get("DATABRICKS_SCHEMA")
     settings.csv_dir = settings.csv_dir or os.environ.get("CONCEPT_MAPPER_CSV_DIR")
+    settings.dsn = settings.dsn or os.environ.get("DATABASE_URL")
+    settings.vocab_schema = settings.vocab_schema or os.environ.get("CONCEPT_MAPPER_VOCAB_SCHEMA")
     return settings
 
 
@@ -53,4 +57,17 @@ def build_repository(settings: Settings) -> VocabularyRepository:
             catalog=settings.catalog or "",
             schema=settings.schema or "",
         )
-    raise ValueError(f"Unknown backend: {settings.backend!r} (choose 'databricks' or 'duckdb')")
+    if settings.backend == "postgres":
+        from concept_mapper.repository import PostgresRepository
+
+        if not settings.dsn:
+            raise ValueError("The postgres backend needs a DSN (--dsn or DATABASE_URL).")
+        return PostgresRepository(settings.dsn, settings.vocab_schema or "vocab")
+    if settings.backend == "athena_csv":
+        from concept_mapper.repository import AthenaCsvRepository
+
+        return AthenaCsvRepository(settings.db_path or "athena.duckdb", settings.csv_dir)
+    raise ValueError(
+        f"Unknown backend: {settings.backend!r} "
+        "(choose 'databricks', 'duckdb', 'postgres' or 'athena_csv')"
+    )

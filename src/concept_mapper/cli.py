@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from pathlib import Path
 from typing import Annotated
 
@@ -90,8 +91,19 @@ def map(
         ),
     ] = None,
     backend: Annotated[
-        str, typer.Option("--backend", "-b", help="Backend: databricks or duckdb.")
+        str,
+        typer.Option(
+            "--backend", "-b", help="Backend: databricks, duckdb, postgres or athena_csv."
+        ),
     ] = "databricks",
+    dsn: Annotated[
+        str,
+        typer.Option("--dsn", help="PostgreSQL DSN for --backend postgres (or $DATABASE_URL)."),
+    ] = None,
+    vocab_schema: Annotated[
+        str,
+        typer.Option("--vocab-schema", help="Vocabulary schema for --backend postgres (vocab)."),
+    ] = None,
     catalog: Annotated[str, typer.Option("--catalog", help="Databricks catalog.")] = None,
     schema: Annotated[str, typer.Option("--schema", help="Databricks schema.")] = None,
     connection: Annotated[
@@ -150,6 +162,8 @@ def map(
         catalog=catalog,
         schema=schema,
         csv_dir=str(csv_dir) if csv_dir else None,
+        dsn=dsn,
+        vocab_schema=vocab_schema,
     )
     if connection:
         config = load_connection(connection, str(config_dir) if config_dir else None)
@@ -224,7 +238,9 @@ def source_impact(
     concept_set: Annotated[
         Path, typer.Option("--concept-set", help="Circe concept set JSON (from `map`).")
     ],
-    codes: Annotated[str, typer.Option("--codes", "-c", help="Comma-separated source codes.")] = None,
+    codes: Annotated[
+        str, typer.Option("--codes", "-c", help="Comma-separated source codes.")
+    ] = None,
     codes_file: Annotated[Path, typer.Option("--codes-file", "-f")] = None,
     source_vocabularies: Annotated[str, typer.Option("--source-vocabularies", "-s")] = None,
     target_vocabulary: Annotated[str, typer.Option("--target-vocabulary", "-t")] = "SNOMED",
@@ -283,6 +299,108 @@ def source_impact(
     for label, m in sorted(impact.by_code.items(), key=lambda kv: -kv[1]["unique_persons"]):
         console.print(f"  {label}: persons={m['persons']} lost_if_removed={m['unique_persons']}")
     console.print(f"Wrote: {xlsx_path}")
+
+
+@app.command()
+def extract(
+    dsn: Annotated[
+        str, typer.Option("--dsn", help="PostgreSQL DSN (or $DATABASE_URL).")
+    ] = None,
+    cdm_schema: Annotated[
+        str, typer.Option("--cdm-schema", help="Schema with the CDM clinical tables.")
+    ] = "cdm",
+    voc: Annotated[
+        str, typer.Option("--vocab-schema", help="Schema with concept/concept_relationship.")
+    ] = "vocab",
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="DuckDB file to write (pre-computed counts)."),
+    ] = Path("source_counts.duckdb"),
+    label: Annotated[
+        str, typer.Option("--label", help="Data source label stored in the file, e.g. SYNTHEA10K.")
+    ] = "CDM",
+    vocabularies: Annotated[
+        str, typer.Option("--vocabularies", help="Comma-separated source vocabularies to index.")
+    ] = "",
+) -> None:
+    """Pre-compute per-concept and per-source-code counts into DuckDB.
+
+    The result is what the explorer and API read with ``CONCEPT_MAPPER_SOURCE_CACHE``.
+    Run it again after rebuilding the vocabulary or loading data.
+    """
+    from concept_mapper.extract import extract_cdm
+    from concept_mapper.repository import PostgresRepository
+
+    dsn = dsn or os.environ.get("DATABASE_URL")
+    if not dsn:
+        raise typer.BadParameter("Provide --dsn or set DATABASE_URL.")
+    vocab_list = _split_csv(vocabularies) or None
+    repo = PostgresRepository(dsn, voc)
+    try:
+        report = extract_cdm(
+            dsn,
+            output=output,
+            cdm_schema=cdm_schema,
+            vocab_schema=voc,
+            vocabularies=vocab_list,
+            label=label,
+            progress=lambda message: console.print(f"[dim]{message}[/dim]"),
+        )
+    finally:
+        repo.close()
+    for key, value in report.rows.items():
+        console.print(f"{key:<40} {value:,}")
+    if report.notes:
+        console.print()
+        for note in report.notes:
+            console.print(f"[yellow]note[/yellow] {note}")
+    console.print(f"Wrote {report.output} in {report.seconds:.1f}s")
+    console.print(
+        f"Use it with: [bold]CONCEPT_MAPPER_SOURCE_CACHE={report.output}[/bold]"
+    )
+
+
+@app.command()
+def serve(
+    host: Annotated[str, typer.Option("--host", help="Bind address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Port for the JSON API.")] = 8766,
+    reload: Annotated[bool, typer.Option("--reload", help="Reload on code changes.")] = False,
+) -> None:
+    """Run the agent-facing JSON API (FastAPI) with uvicorn."""
+    import uvicorn
+
+    uvicorn.run(
+        "concept_mapper.api.app:app", host=host, port=port, reload=reload, log_level="info"
+    )
+
+
+@app.command()
+def explore(
+    port: Annotated[int, typer.Option("--port", help="Port for the explorer.")] = 8765,
+    headless: Annotated[
+        bool, typer.Option("--headless/--no-headless", help="Do not open a browser.")
+    ] = False,
+) -> None:
+    """Run the Streamlit explorer."""
+    import subprocess
+    import sys
+    from pathlib import Path as _Path
+
+    app_path = _Path(__file__).parent / "explorer" / "app.py"
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(app_path),
+        "--server.port",
+        str(port),
+        "--server.headless",
+        "true" if headless else "false",
+        "--browser.gatherUsageStats",
+        "false",
+    ]
+    raise typer.Exit(subprocess.call(cmd))
 
 
 if __name__ == "__main__":

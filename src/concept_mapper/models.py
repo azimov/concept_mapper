@@ -97,6 +97,8 @@ class StandardConcept:
     source_codes: list[str] = field(default_factory=list)
     extra_source_codes: list[str] = field(default_factory=list)
     record_count: int | None = None
+    person_count: int | None = None
+    descendant_record_count: int | None = None
     source_counts: list[SourceConceptCount] = field(default_factory=list)
 
     @property
@@ -141,6 +143,10 @@ class MappingResult:
     source_matches: list[SourceMatch]
     standard_concepts: dict[int, StandardConcept]
     maps_to_value_concepts: dict[int, ConceptRow] = field(default_factory=dict)
+    source_vocabularies: list[str] = field(default_factory=list)
+    target_vocabulary: str | None = None
+    count_source: str | None = None
+    count_notes: list[str] = field(default_factory=list)
 
     @property
     def standard_ids(self) -> list[int]:
