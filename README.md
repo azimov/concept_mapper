@@ -218,6 +218,34 @@ concept-mapper explore           # Streamlit, http://127.0.0.1:8765
 concept-mapper serve             # JSON API, http://127.0.0.1:8766/docs
 ```
 
+### WebAPI only (no database)
+
+The explorer and the API can run against an ATLAS/WebAPI instance alone — no
+PostgreSQL, no DuckDB, no Athena download:
+
+```bash
+export OHDSI_ATLAS_URL=https://atlas.example.org        # or .../WebAPI
+export OHDSI_ATLAS_CLIENT_API_KEY=<key from ATLAS -> API keys>
+export CONCEPT_MAPPER_ATLAS_SOURCE_KEY=SYNTHEA10K       # optional; first source if unset
+concept-mapper explore
+```
+
+In this mode everything goes through the API: codes resolve via
+`lookup/sourcecodes` (fast, exact match), standard targets via
+`concept/{id}/related` (the `Non-standard to Standard map` relationships),
+sibling codes via `lookup/mapped`, hierarchy via `concept/{id}/descendants`,
+and counts from the Achilles results cache (`conceptRecordCount`). The sidebar
+reports which is in use.
+
+Two things to know about WebAPI-only mode:
+
+- **Counts may be zero.** They come from Achilles. If Achilles has not run for
+  the source, every count is 0 and the service says so rather than implying
+  there is no data. Use `concept-mapper extract` with a database for exact
+  per-code counts.
+- **Name search is slower.** WebAPI's `/search` is a full-text query and can
+  take seconds; exact code lookups take well under a second.
+
 The pre-computed file matters: reverse-mapping scans over Athena's
 `concept_relationship` take seconds each on a normal PostgreSQL CDM, so an
 interactive app cannot afford them per request. `extract` streams the CDM and

@@ -195,7 +195,11 @@ class ConceptMapService:
         ``OHDSI_ATLAS_URL``           ATLAS or WebAPI URL
         ``OHDSI_ATLAS_CLIENT_API_KEY`` API key for ohdsi-atlas-client
         ``CONCEPT_MAPPER_ATLAS_SOURCE_KEY`` source for counts + concept sets
+        ``CONCEPT_MAPPER_ATLAS_SOURCE_KEY`` ATLAS source key (default: first source)
         ``CONCEPT_MAPPER_COUNTS``     ``auto`` | ``cache`` | ``cdm`` | ``atlas`` | ``none``
+
+        With only ``OHDSI_ATLAS_URL`` and ``OHDSI_ATLAS_CLIENT_API_KEY`` set, the
+        service runs in WebAPI-only mode: no database and no pre-computed cache.
         ============================  ==================================================
         """
         env = os.environ
@@ -208,9 +212,14 @@ class ConceptMapService:
         mode = (overrides.get("counts") or env.get("CONCEPT_MAPPER_COUNTS", "auto")).lower()
         dsn = overrides.get("dsn") or env.get("DATABASE_URL")
 
+        # WebAPI-only mode: one ATLAS URL and API key is a complete configuration.
+        # This is checked first because it is what a hosted deployment has.
+        atlas_url = (overrides.get("atlas_url") or env.get("OHDSI_ATLAS_URL") or "").strip()
         if not backend:
             if dsn:
                 backend = "postgres"
+            elif atlas_url:
+                backend = "webapi"
             elif env.get("CONCEPT_MAPPER_CSV_DIR"):
                 backend = "duckdb"
             else:
@@ -234,9 +243,12 @@ class ConceptMapService:
             )
             if not athena_dir and not os.path.exists(athena_db):
                 raise ServiceError(
-                    "No vocabulary configured. Set CONCEPT_MAPPER_ATHENA_DIR to an Athena "
-                    "download directory, or DATABASE_URL for an OMOP database, or "
-                    "CONCEPT_MAPPER_CSV_DIR to a small CSV directory."
+                    "No vocabulary configured. The simplest setup is WebAPI only: "
+                    "export OHDSI_ATLAS_URL=https://atlas.example.org and "
+                    "OHDSI_ATLAS_CLIENT_API_KEY=... (plus optional "
+                    "CONCEPT_MAPPER_ATLAS_SOURCE_KEY). Alternatively set DATABASE_URL for "
+                    "an OMOP database, CONCEPT_MAPPER_ATHENA_DIR for an Athena download, "
+                    "or CONCEPT_MAPPER_CSV_DIR for a small CSV directory."
                 )
             repo = AthenaCsvRepository(athena_db, athena_dir)
         elif backend == "duckdb":
@@ -246,10 +258,44 @@ class ConceptMapService:
                 csv_dir=overrides.get("csv_dir") or env.get("CONCEPT_MAPPER_CSV_DIR"),
                 db_path=overrides.get("db_path"),
             )
+        elif backend == "webapi":
+            from concept_mapper.atlas import AtlasGateway
+            from concept_mapper.repository import WebApiRepository
+
+            gateway = AtlasGateway(url=atlas_url)
+            if gateway.client is None:
+                raise ServiceError(
+                    "OHDSI_ATLAS_URL is set but ohdsi-atlas-client is not installed "
+                    "(pip install concept-mapper[webapi])."
+                )
+            source_key = (
+                overrides.get("source_key")
+                or env.get("CONCEPT_MAPPER_ATLAS_SOURCE_KEY")
+                or ""
+            )
+            if not source_key:
+                try:
+                    keys = [s.source_key for s in gateway.client.sources.list()]
+                except Exception as exc:
+                    raise ServiceError(
+                        "Could not list ATLAS sources; set CONCEPT_MAPPER_ATLAS_SOURCE_KEY "
+                        f"and check OHDSI_ATLAS_CLIENT_API_KEY. ({exc})"
+                    ) from exc
+                source_key = next(
+                    (k for k in keys if k and k.upper().startswith("SYNTHEA")),
+                    keys[0] if keys else "",
+                )
+            repo = WebApiRepository(gateway.client, source_key)
         else:
             raise ServiceError(f"Unknown backend {backend!r}")
 
         service = cls(repo)
+        if backend == "webapi":
+            service.atlas = gateway.client
+            service.default_source_key = repo.source_key
+            # Counts come from the Achilles cache through WebAPI; they are zero
+            # when Achilles has not run for the source, and the provider says so.
+            service.atlas_provider = AtlasCountProvider(gateway.client, repo.source_key)
         if cache_path:
             service.use_source_cache(cache_path)
         if mode in {"auto", "cdm"} and cdm_schema and backend == "postgres":
@@ -1037,6 +1083,13 @@ class ConceptMapService:
         rows = _filter_standard(rows, standard_only)
         if rows:
             return [_concept_dict(r) for r in rows[:limit]]
+        # Free text: a name search must also see the standard vocabularies, or
+        # "type 2 diabetes" finds nothing because SNOMED is the concept being
+        # described. Backends with a native text search do the filtering
+        # themselves; otherwise fall back to the SQL keyword search.
+        text_rows = self._text_search(query, limit=limit)
+        if text_rows is not None:
+            return [_concept_dict(r) for r in _filter_standard(text_rows, standard_only)]
         words = [re.sub(r"[^A-Za-z0-9 ]", " ", word) for word in query.split()]
         pattern = "^" + ".*".join(re.escape(w) for w in words if w) + "$"
         try:
@@ -1048,6 +1101,17 @@ class ConceptMapService:
             logger.exception("Keyword search failed")
             return []
         return [_concept_dict(r) for r in _filter_standard(rows, standard_only)]
+
+    def _text_search(self, query: str, limit: int):
+        """Backend-specific name search; ``None`` when the backend has none."""
+        search = getattr(self.repo, "search_by_text", None)
+        if not callable(search):
+            return None
+        try:
+            return search(query, limit=limit)
+        except Exception:  # pragma: no cover - defensive
+            logger.exception("Text search failed")
+            return None
 
     def get_concept(self, concept_id: int) -> dict | None:
         row = self.repo.get_concepts([int(concept_id)]).get(int(concept_id))
@@ -1162,13 +1226,30 @@ class ConceptMapService:
         return rows
 
     def _attach_siblings(self, rows: list[dict]) -> None:
-        if self.source_cache is None:
-            for row in rows:
-                row["source_codes_of_siblings"] = []
-            return
-        siblings = self.source_cache.source_rows([int(r["concept_id"]) for r in rows])
+        """Every source code that maps to each standard concept.
+
+        Uses the pre-computed index when present (milliseconds). Otherwise asks
+        the repository, which works for every backend including WebAPI-only mode
+        (``lookup/mapped``), just with more round trips.
+        """
+        ids = [int(r["concept_id"]) for r in rows]
+        grouped: dict[int, list[dict]] = {}
+        if self.source_cache is not None:
+            grouped = self.source_cache.source_rows(ids)
+        elif ids:
+            vocabularies = list(DEFAULT_SOURCE_VOCABULARIES)
+            reverse = self.repo.reverse_maps_to(ids, vocabularies)
+            for r in reverse:
+                grouped.setdefault(r.standard_concept_id, []).append(
+                    {
+                        "concept_code": r.source_concept_code,
+                        "concept_name": r.source_concept_name,
+                        "vocabulary_id": r.source_vocabulary_id,
+                        "records": None,
+                    }
+                )
         for row in rows:
-            entries = siblings.get(int(row["concept_id"]), [])
+            entries = grouped.get(int(row["concept_id"]), [])
             row["sibling_count"] = len(entries)
             row["source_codes_of_siblings"] = [e["concept_code"] for e in entries[:100]]
             row["top_sibling_sources"] = entries[:10]

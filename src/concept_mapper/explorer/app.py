@@ -681,7 +681,15 @@ def main() -> None:
     except ServiceError as exc:
         st.error(f"concept-mapper is not configured: {exc}")
         st.markdown(
-            "Set at least one of:\n"
+            "**WebAPI only (simplest):**\n"
+            "```\n"
+            "export OHDSI_ATLAS_URL=https://atlas.example.org\n"
+            "export OHDSI_ATLAS_CLIENT_API_KEY=<key from ATLAS -> API keys>\n"
+            "export CONCEPT_MAPPER_ATLAS_SOURCE_KEY=SYNTHEA10K   # optional\n"
+            "concept-mapper explore\n"
+            "```\n"
+            "No database is needed in this mode.\n\n"
+            "**With a local vocabulary** (faster, and gives per-code over-breadth):\n"
             "- `CONCEPT_MAPPER_SOURCE_CACHE` — pre-computed counts from `concept-mapper extract`\n"
             "- `DATABASE_URL` (+ `CONCEPT_MAPPER_VOCAB_SCHEMA`) — OMOP PostgreSQL\n"
             "- `CONCEPT_MAPPER_ATHENA_DIR` — an Athena CSV download"

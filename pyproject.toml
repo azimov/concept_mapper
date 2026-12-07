@@ -35,6 +35,11 @@ explorer = [
     "ohdsi-atlas-client @ git+https://github.com/azimov/ohdsi-atlas-client.git@c6d4ba96fa4dfe5f281829fdc90d384436fa5e40#subdirectory=ohdsi-atlas-client",
     "psycopg[binary]>=3.1",
 ]
+# WebAPI-only mode: no database is needed, just an ATLAS/WebAPI URL and API key.
+webapi = [
+    "httpx>=0.27",
+    "ohdsi-atlas-client @ git+https://github.com/azimov/ohdsi-atlas-client.git@c6d4ba96fa4dfe5f281829fdc90d384436fa5e40#subdirectory=ohdsi-atlas-client",
+]
 web = [
     "fastapi>=0.115",
     "uvicorn>=0.30",

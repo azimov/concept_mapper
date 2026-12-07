@@ -15,6 +15,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from concept_mapper.repository.athena_csv_repo import AthenaCsvRepository
     from concept_mapper.repository.databricks_repo import DatabricksRepository
     from concept_mapper.repository.postgres_repo import PostgresRepository
+    from concept_mapper.repository.webapi_repo import WebApiRepository
 
 __all__ = [
     "VocabularyRepository",
@@ -22,6 +23,7 @@ __all__ = [
     "AthenaCsvRepository",
     "DatabricksRepository",
     "PostgresRepository",
+    "WebApiRepository",
 ]
 
 
@@ -38,4 +40,8 @@ def __getattr__(name: str) -> Any:
         from concept_mapper.repository.postgres_repo import PostgresRepository
 
         return PostgresRepository
+    if name == "WebApiRepository":
+        from concept_mapper.repository.webapi_repo import WebApiRepository
+
+        return WebApiRepository
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
