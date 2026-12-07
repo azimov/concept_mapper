@@ -1,0 +1,23 @@
+# Files excluded from a Posit Connect bundle deployed from the repository root.
+#
+# Used by `scripts/deploy_connect.sh` and by `rsconnect write-manifest`; the
+# rsconnect CLI has no ignore-file support, so the list is passed as repeated
+# --exclude globs. Without it a root deploy uploads the virtualenvs and test
+# data: ~18,000 files / 700 MB instead of ~90 files / 1 MB.
+.venv
+.venv-explorer
+.duckdb_home
+.git
+.idea
+.pytest_cache
+.ruff_cache
+.mypy_cache
+build
+tests
+deploy
+__pycache__
+*.pyc
+*.duckdb
+*.xlsx
+.DS_Store
+manifest.json

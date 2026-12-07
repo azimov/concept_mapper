@@ -259,6 +259,22 @@ export CONNECT_API_KEY=...            # Connect -> Profile -> API Keys
 DRY_RUN=1 ./scripts/deploy_connect.sh both   # print the commands, do nothing
 ```
 
+A plain `rsconnect deploy streamlit .` from the repository root also works
+(the root has a committed `requirements.txt`, a `.python-version`, and
+`.rsconnect-ignore` holds the exclude list), but `rsconnect` has no
+ignore-file support, so pass the excludes yourself to avoid uploading the
+virtualenv:
+
+```bash
+rsconnect deploy streamlit . \
+  $(sed -e 's/#.*//' -e '/^$/d' .rsconnect-ignore | sed 's/^/--exclude /')
+```
+
+`uv run` users: `uv run rsconnect deploy streamlit . --python .venv/bin/python`
+selects the interpreter that has the dependencies installed. `rsconnect` picks
+`$VIRTUAL_ENV`, then conda, then `./.venv`, then the running interpreter --
+a stale or empty `./.venv` silently wins over the one you meant.
+
 The script assembles self-contained bundles under `build/` (the package is
 vendored in, so no package index is contacted at deploy time), runs the tests
 first, and passes secrets by *name* from Connect's Vars panel

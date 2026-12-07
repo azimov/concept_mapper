@@ -16,6 +16,7 @@
 #   both        build + deploy the explorer and the API   (default)
 #   explorer    build + deploy the Streamlit app
 #   api         build + deploy the FastAPI app
+#   root        deploy the repository root as-is (app.py + src/), no build step
 #   manifest    build both and write manifest.json files (git-based deployment)
 #   build       build both bundles, deploy nothing
 #
@@ -41,7 +42,7 @@ cd "$ROOT"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 TARGET="${1:-both}"
 [[ $# -gt 0 ]] && shift
-EXTRA_ARGS=("$@")
+EXTRA_ARGS=(${@+"$@"})
 ARGS=()
 
 BUILD="$ROOT/build"
@@ -53,9 +54,9 @@ warn() { printf '\033[1;33m  !!\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 case "$TARGET" in
-  both|explorer|api|manifest|build) ;;
+  both|explorer|api|root|manifest|build) ;;
   -h|--help|help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  *) die "unknown target '$TARGET' (both, explorer, api, manifest or build)" ;;
+  *) die "unknown target '$TARGET' (both, explorer, api, root, manifest or build)" ;;
 esac
 
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || die "python not found: $PYTHON_BIN"
@@ -204,9 +205,9 @@ deploy_explorer() {
   if [[ -n "${CONCEPT_MAPPER_SOURCE_CACHE:-}" ]]; then
     ARGS+=(--environment "CONCEPT_MAPPER_SOURCE_CACHE=${CONCEPT_MAPPER_SOURCE_CACHE}")
   fi
-  ARGS+=("${EXTRA_ARGS[@]}")
+  ARGS+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
   log "Deploying explorer -> $CONNECT_SERVER"
-  run_deploy "${ARGS[@]}"
+  run_deploy ${ARGS[@]+"${ARGS[@]}"}
   if [[ "${DRY_RUN:-0}" == "1" ]]; then warn "dry run: explorer not deployed"; else ok "explorer deployed"; fi
 }
 
@@ -216,10 +217,43 @@ deploy_api() {
   ARGS+=(--server "$CONNECT_SERVER" --api-key "$CONNECT_API_KEY")
   add_vault_args
   add_guid_args "${CONNECT_API_GUID:-}"
-  ARGS+=("${EXTRA_ARGS[@]}")
+  ARGS+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
   log "Deploying API -> $CONNECT_SERVER"
-  run_deploy "${ARGS[@]}"
+  run_deploy ${ARGS[@]+"${ARGS[@]}"}
   if [[ "${DRY_RUN:-0}" == "1" ]]; then warn "dry run: API not deployed"; else ok "API deployed"; fi
+}
+
+# The rsconnect CLI has no ignore-file support, so read the exclude list and
+# pass each pattern as --exclude. This is what keeps a root deploy from
+# uploading the virtualenvs (otherwise ~18,000 files / 700 MB).
+IGNORE_FILE="$ROOT/.rsconnect-ignore"
+
+add_exclude_args() {
+  [[ -f "$IGNORE_FILE" ]] || return 0
+  local pattern
+  while IFS= read -r pattern; do
+    pattern="${pattern%%#*}"                 # strip comments
+    pattern="$(printf '%s' "$pattern" | tr -d '[:space:]')"
+    [[ -n "$pattern" ]] || continue
+    ARGS+=(--exclude "$pattern")
+  done <"$IGNORE_FILE"
+}
+
+deploy_root() {
+  need_server
+  [[ -f "$ROOT/requirements.txt" ]] || die "requirements.txt missing at the repo root"
+  ARGS=(deploy streamlit "$ROOT" -t "OHDSI Concept Mapper Explorer")
+  ARGS+=(--server "$CONNECT_SERVER" --api-key "$CONNECT_API_KEY")
+  add_vault_args
+  add_guid_args "${CONNECT_EXPLORER_GUID:-}"
+  add_exclude_args
+  if [[ -n "${CONCEPT_MAPPER_SOURCE_CACHE:-}" ]]; then
+    ARGS+=(--environment "CONCEPT_MAPPER_SOURCE_CACHE=${CONCEPT_MAPPER_SOURCE_CACHE}")
+  fi
+  ARGS+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
+  log "Deploying repository root -> $CONNECT_SERVER"
+  run_deploy ${ARGS[@]+"${ARGS[@]}"}
+  if [[ "${DRY_RUN:-0}" == "1" ]]; then warn "dry run: not deployed"; else ok "deployed"; fi
 }
 
 write_manifests() {
@@ -235,6 +269,13 @@ write_manifests() {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+# A root deploy reads requirements.txt from the repository root.
+if [[ "$TARGET" == "root" && ! -f "$ROOT/requirements.txt" ]]; then
+  log "Generating requirements.txt at the repository root"
+  "$PYTHON_BIN" "$ROOT/scripts/connect_requirements.py" "$ROOT/pyproject.toml" \
+    "$ROOT/requirements.txt" >/dev/null
+fi
+
 if [[ "${SKIP_BUNDLE:-0}" != "1" ]]; then
   case "$TARGET" in
     explorer)         build_explorer ;;
@@ -247,6 +288,7 @@ case "$TARGET" in
   explorer) deploy_explorer ;;
   api)      deploy_api ;;
   both)     deploy_explorer; deploy_api ;;
+  root)     deploy_root ;;
   manifest) write_manifests ;;
   build)    log "Bundles built; nothing deployed (target: build)" ;;
 esac

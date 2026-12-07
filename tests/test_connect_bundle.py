@@ -88,3 +88,36 @@ def test_connect_requirements_file_format():
     with PYPROJECT.open("rb") as fh:
         declared = tomllib.load(fh)["project"]["dependencies"]
     assert len(lines) >= len(declared)
+
+
+def test_root_deploy_files_exist():
+    """`rsconnect deploy streamlit .` needs these at the repository root."""
+    assert (ROOT / "requirements.txt").exists(), "no requirements.txt at the root"
+    assert (ROOT / ".rsconnect-ignore").exists(), "no exclude list for a root deploy"
+    # The bundle needs a Python version to target; guessing from the local
+    # environment sent Connect after a stale interpreter.
+    assert (ROOT / ".python-version").exists()
+
+
+def test_root_requirements_match_pyproject():
+    module = _load_module()
+    expected = module.requirements(PYPROJECT)
+    committed = [
+        line.strip()
+        for line in (ROOT / "requirements.txt").read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert committed == expected, (
+        "requirements.txt at the repo root is out of date; regenerate it with "
+        "scripts/connect_requirements.py"
+    )
+
+
+def test_rsconnect_ignore_covers_local_artefacts():
+    patterns = {
+        line.split("#")[0].strip()
+        for line in (ROOT / ".rsconnect-ignore").read_text().splitlines()
+        if line.split("#")[0].strip()
+    }
+    for required in (".venv", ".venv-explorer", ".git", "tests", "__pycache__", "manifest.json"):
+        assert required in patterns, f"{required} would be uploaded by a root deploy"
