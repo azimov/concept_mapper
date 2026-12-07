@@ -197,6 +197,75 @@ When a suggested exclusion would leave some of its extra codes reachable via
 other in-set concepts, the `Standard Concepts` recommendation reads
 `exclude (partial: <code> still via <ids>)`.
 
+## Web explorer and agent API
+
+Two faces over one engine (`concept_mapper.service.ConceptMapService`):
+a Streamlit app for people and a FastAPI JSON API for agents.
+
+```bash
+pip install -e ".[web]"          # streamlit, fastapi, uvicorn, psycopg, ohdsi-atlas-client
+
+# Point at a vocabulary + pre-computed counts
+export DATABASE_URL=postgresql://user:pass@127.0.0.1:5432/postgres
+export CONCEPT_MAPPER_VOCAB_SCHEMA=vocab
+
+# Pre-compute the source-code index and per-concept counts (once, ~2 min)
+concept-mapper extract --cdm-schema cdm --vocab-schema vocab \
+    --output source_counts.duckdb --label SYNTHEA10K
+export CONCEPT_MAPPER_SOURCE_CACHE=source_counts.duckdb
+
+concept-mapper explore           # Streamlit, http://127.0.0.1:8765
+concept-mapper serve             # JSON API, http://127.0.0.1:8766/docs
+```
+
+The pre-computed file matters: reverse-mapping scans over Athena's
+`concept_relationship` take seconds each on a normal PostgreSQL CDM, so an
+interactive app cannot afford them per request. `extract` streams the CDM and
+the `Maps to` index into DuckDB once (95 s on a 10K-patient Synthea CDM), after
+which every lookup is a millisecond.
+
+Counts are reported with their provenance. If a CDM has no
+`*_source_concept_id` values (common for Synthea-based loads) the tool says so
+and counts standard concepts instead of silently showing zeros.
+
+### Agent workflow
+
+`GET /api/v1/agent/guide` returns a machine-readable description plus a JSON
+tool schema (`/api/v1/agent/tools.json`). The path an agent takes:
+
+```python
+import httpx
+
+text = open("t2dm_algorithm.md").read()
+cs = httpx.post("http://127.0.0.1:8766/api/v1/concept-set/from-text",
+                json={"text": text, "name": "T2DM", "create_in_atlas": False}).json()
+cs["extraction"]["codes"][0]     # code, vocabulary, confidence, snippet, alternatives
+cs["concept_set"]["concept_ids"]  # Circe concept set, included ids
+cs["validation"]["over_broad"]    # concepts that also map from codes you did not list
+```
+
+Extraction is deterministic (vocabulary labels, table cells, code shapes) and
+verifies every candidate against the vocabulary, so it never invents a code.
+Confidence is `explicit`, `inferred` or `unverified`; `unverified` candidates
+should be checked before use.
+
+### Deploying to Posit Connect
+
+```bash
+export CONNECT_SERVER=https://connect.example.com
+export CONNECT_API_KEY=...            # Connect -> Profile -> API Keys
+./scripts/deploy_connect.sh both      # explorer + API
+./scripts/deploy_connect.sh explorer  # one target
+DRY_RUN=1 ./scripts/deploy_connect.sh both   # print the commands, do nothing
+```
+
+The script assembles self-contained bundles under `build/` (the package is
+vendored in, so no package index is contacted at deploy time), runs the tests
+first, and passes secrets by *name* from Connect's Vars panel
+(`CONNECT_VAULT_SECRETS=DATABASE_URL,OHDSI_ATLAS_CLIENT_API_KEY`) so they are
+never inlined on a command line. `./scripts/deploy_connect.sh manifest` writes
+`manifest.json` files for git-based deployment.
+
 ## Development
 
 ```bash
