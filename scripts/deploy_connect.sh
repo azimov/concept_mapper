@@ -90,19 +90,16 @@ fi
 # ---------------------------------------------------------------------------
 # Bundle assembly
 # ---------------------------------------------------------------------------
-REQUIREMENTS=$(cat <<'REQ'
-streamlit>=1.40,<2
-pandas>=2.0
-duckdb>=1.0
-psycopg[binary]>=3.1
-httpx>=0.27
-ohdsi-atlas-client>=0.1
-pyyaml>=6.0
-typer>=0.12
-rich>=13.7
-openpyxl>=3.1
-REQ
-)
+# Requirements are generated from pyproject.toml (see connect_requirements.py)
+# rather than hand-maintained, so a dependency added to the project cannot
+# silently go missing from a bundle. The vendored concept_mapper is excluded.
+write_common() {
+  local dest="$1"
+  "$PYTHON_BIN" "$ROOT/scripts/connect_requirements.py" "$ROOT/pyproject.toml" \
+    "$dest/requirements.txt" >/dev/null
+  vendor_package "$dest"
+}
+
 
 vendor_package() {
   # A clean copy of the package: no caches, no compiled bytecode.
@@ -114,11 +111,6 @@ vendor_package() {
       -cf - . | tar -C "$dest" -xf -
 }
 
-write_common() {
-  local dest="$1"
-  printf '%s\n' "$REQUIREMENTS" >"$dest/requirements.txt"
-  vendor_package "$dest"
-}
 
 build_explorer() {
   local dest="$BUILD/explorer"
