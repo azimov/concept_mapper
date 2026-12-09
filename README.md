@@ -202,6 +202,13 @@ other in-set concepts, the `Standard Concepts` recommendation reads
 Two faces over one engine (`concept_mapper.service.ConceptMapService`):
 a Streamlit app for people and a FastAPI JSON API for agents.
 
+The explorer is deliberately one screen: **Map codes**. Paste an ICD codelist,
+review what each code maps to, what came along with it, and which standard
+concepts are broader than the list; then download `concept_set.xlsx` and
+`concept_set.json`, the same files `concept-mapper map` writes. It exists to
+shorten the step from a codelist to a concept set that counts the right
+patients.
+
 ```bash
 pip install -e ".[web]"          # streamlit, fastapi, uvicorn, psycopg, ohdsi-atlas-client
 

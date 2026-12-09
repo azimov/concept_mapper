@@ -665,6 +665,7 @@ class ConceptMapService:
             exclusions=exclusions,
             needs_review=needs_review,
             descendant_suggestions=descendant_suggestions,
+            overbroad_sources=_overbroad_sources(result),
         )
 
     # ------------------------------------------------------------------
@@ -1446,6 +1447,55 @@ def _webapi_concept(concept) -> dict:
         "VOCABULARY_ID": row["vocabulary_id"],
         "CONCEPT_CLASS_ID": row["concept_class_id"],
     }
+
+
+def _overbroad_sources(result: MappingResult) -> list:
+    """One row per (source code outside the input, in-set standard concept it feeds).
+
+    Built from the reverse index already attached to each standard concept
+    (``source_counts``), so it costs nothing extra. The CLI's workbook has an
+    "Overbroad Source Codes" sheet that reads exactly this.
+    """
+    from concept_mapper.models import OverbroadSource
+
+    code_standard_ids: dict[str, set[int]] = defaultdict(set)
+    for match in result.source_matches:
+        code_standard_ids[match.input_code].update(match.standard_concept_ids)
+
+    # Which in-set standard concepts a source concept also maps to.
+    in_set_by_source: dict[int, set[int]] = defaultdict(set)
+    for cid, standard in result.standard_concepts.items():
+        for source in standard.source_counts:
+            in_set_by_source[source.concept_id].add(cid)
+
+    rows: list = []
+    seen: set[tuple[int, int]] = set()
+    for cid, standard in result.standard_concepts.items():
+        input_codes = list(dict.fromkeys(standard.source_codes))
+        for source in standard.source_counts:
+            if source.in_input:
+                continue
+            key = (source.concept_id, cid)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(
+                OverbroadSource(
+                    source_concept_id=source.concept_id,
+                    source_concept_code=source.concept_code,
+                    source_concept_name=source.concept_name,
+                    source_vocabulary_id=source.vocabulary_id,
+                    standard_concept_id=cid,
+                    introducing_input_codes=input_codes,
+                    alternative_standards={
+                        code: sorted(code_standard_ids.get(code, set()) - {cid})
+                        for code in input_codes
+                    },
+                    other_in_set_standard_ids=sorted(in_set_by_source[source.concept_id] - {cid}),
+                )
+            )
+    rows.sort(key=lambda o: (o.source_concept_code, o.standard_concept_id))
+    return rows
 
 
 def merge_results(results: Sequence[MappingResult]) -> MappingResult:
